@@ -109,8 +109,14 @@ public final class AliasManager {
 		CommandDispatcher<CommandSourceStack> currentDispatcher = commands.cmdalias$dispatcher();
 		if (!commandTree.isDispatcher(currentDispatcher)) {
 			commandTree.attach(currentDispatcher, aliases);
-			commands.cmdalias$refresh();
+		} else {
+			// dispatcher already attached (e.g. via CommandRegistrationCallback at startup), but the
+			// suggestion/parse snapshot may have been built before aliases were injected.
+			commandTree.rebuild(aliases);
 		}
+		// ALWAYS rebuild Brigadier suggestion + parse snapshots so alias argument autocomplete works.
+		// (Previously gated on `!isDispatcher`, which skipped refresh at server startup -> alias args not suggested.)
+		commands.cmdalias$refresh();
 	}
 
 	public void clearServer() {
