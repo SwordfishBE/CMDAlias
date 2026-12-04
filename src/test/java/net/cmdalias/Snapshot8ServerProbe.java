@@ -67,7 +67,9 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 				.then(Commands.argument("value", StringArgument.greedyString())
 					.executes(command -> record(StringArgument.getString(command, "value")))));
 		});
-		ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+		var verificationPhase = Identifier.fromNamespaceAndPath("cmdalias_probe", "verify_startup");
+		ServerLifecycleEvents.SERVER_STARTED.addPhaseOrdering(Event.DEFAULT_PHASE, verificationPhase);
+		ServerLifecycleEvents.SERVER_STARTED.register(verificationPhase, server -> {
 			try {
 				verify(server);
 				String result = "PASS: " + assertions + " dedicated server assertions";
