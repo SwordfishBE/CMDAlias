@@ -4,6 +4,7 @@ import com.mojang.authlib.GameProfile;
 import com.google.gson.JsonObject;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.Event;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.permission.v1.PermissionContext;
 import net.fabricmc.fabric.api.permission.v1.PermissionEvents;
@@ -14,8 +15,10 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.ServerPlayerSuggestionContext;
 import net.minecraft.commands.SuggestionBox;
+import net.minecraft.commands.arguments.GameModeArgument;
 import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
@@ -45,6 +48,16 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 				return PROBE_PERMISSION.key().equals(node.key()) ? node.cast(context.permissionLevel() == PermissionLevel.GAMEMASTERS) : null;
 			}
 		});
+		var latePhase = Identifier.fromNamespaceAndPath("cmdalias_probe", "late_commands");
+		CommandRegistrationCallback.EVENT.addPhaseOrdering(Event.DEFAULT_PHASE, latePhase);
+		CommandRegistrationCallback.EVENT.register(latePhase, (dispatcher, context, environment) -> {
+			if (dispatcher.getRoot().getChild("savedmode") == null) {
+				throw new IllegalStateException("Expected savedmode to be registered before its target");
+			}
+			dispatcher.register(Commands.literal("probe_late_mode")
+				.then(Commands.argument("mode", GameModeArgument.gameMode())
+					.executes(command -> record(GameModeArgument.getGameMode(command, "mode").getName()))));
+		});
 		CommandRegistrationCallback.EVENT.register((dispatcher, context, environment) -> {
 			dispatcher.register(Commands.literal("probe_public").executes(command -> record("public")));
 			dispatcher.register(Commands.literal("probe_custom").requires(PermissionPredicates.require(PROBE_PERMISSION))
@@ -69,6 +82,7 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 	}
 
 	private void verify(MinecraftServer server) throws Exception {
+		checkStartupArgumentSuggestions(server);
 		var denied = source(server, output, LevelBasedPermissionSet.GAMEMASTER);
 		var allowed = source(server, output, LevelBasedPermissionSet.ADMIN);
 		Path config = Path.of("config/cmdalias.json");
@@ -101,6 +115,21 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 		require(Files.readString(config).contains("\"loaded\""), "original alias was lost");
 	}
 
+	private void checkStartupArgumentSuggestions(MinecraftServer server) {
+		var player = probePlayer(server, LevelBasedPermissionSet.ADMIN);
+		var context = new ServerPlayerSuggestionContext(player);
+		var serverTree = server.getCommands().suggestionBox();
+		require(suggestsCreative(serverTree, context, "probe_late_mode cr"), "target itself must suggest creative");
+		require(suggestsCreative(serverTree, context, "savedmode cr"), "saved alias did not suggest creative at startup");
+		var packetTree = SuggestionBox.fromPacket(serverTree.toPacket(player));
+		require(suggestsCreative(packetTree, context, "savedmode cr"), "saved alias argument suggestion missing from startup packet");
+	}
+
+	private static boolean suggestsCreative(SuggestionBox tree, ServerPlayerSuggestionContext context, String input) {
+		return tree.parse(input, context).computeSuggestions().join().getList().stream()
+			.anyMatch(suggestion -> suggestion.getText().equals("creative"));
+	}
+
 	private void checkSuggestionPackets(MinecraftServer server) {
 		JsonObject denied = packetCommands(server, LevelBasedPermissionSet.GAMEMASTER);
 		JsonObject allowed = packetCommands(server, LevelBasedPermissionSet.ADMIN);
@@ -112,16 +141,20 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 	}
 
 	private JsonObject packetCommands(MinecraftServer server, PermissionSet permissions) {
-		var player = new ServerPlayer(server, server.overworld(), new GameProfile(UUID.randomUUID(), "AliasProbe"), ClientInformation.createDefault()) {
+		var player = probePlayer(server, permissions);
+		var received = SuggestionBox.fromPacket(server.getCommands().suggestionBox().toPacket(player));
+		var parsed = received.parse("open", new ServerPlayerSuggestionContext(player)).parseResults();
+		require(!parsed.getReader().canRead() && !parsed.getContext().getNodes().isEmpty(), "public alias was marked restricted in the packet");
+		return received.dumpReport().getAsJsonObject().getAsJsonObject("children");
+	}
+
+	private static ServerPlayer probePlayer(MinecraftServer server, PermissionSet permissions) {
+		return new ServerPlayer(server, server.overworld(), new GameProfile(UUID.randomUUID(), "AliasProbe"), ClientInformation.createDefault()) {
 			@Override
 			public PermissionSet permissions() {
 				return permissions;
 			}
 		};
-		var received = SuggestionBox.fromPacket(server.getCommands().suggestionBox().toPacket(player));
-		var parsed = received.parse("open", new ServerPlayerSuggestionContext(player)).parseResults();
-		require(!parsed.getReader().canRead() && !parsed.getContext().getNodes().isEmpty(), "public alias was marked restricted in the packet");
-		return received.dumpReport().getAsJsonObject().getAsJsonObject("children");
 	}
 
 	private void reject(MinecraftServer server, CommandSourceStack source, RecordingSource output, String command) {

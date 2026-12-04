@@ -4,6 +4,7 @@
     "loaded": "/probe_private fixed",
     "loop": "/execute run loop",
     "open": "/probe_public",
+    "savedmode": "/probe_late_mode",
     "wrapper": "/execute run probe_private wrapped"
   }
 }
