@@ -41,10 +41,14 @@ public final class AliasManager {
 	private final Path configPath;
 	private final Map<String, String> aliases = new TreeMap<>();
 
-	private final AliasCommandTree<CommandSourceStack> commandTree = new AliasCommandTree<>((context, command) -> {
-		context.getSource().getServer().getCommands().performPrefixedCommand(context.getSource(), command);
-		return 1;
-	}, AliasPermissionCheck::wrap, StringArgument.greedyString(), AliasPermissionCheck::parse);
+	private final AliasCommandTree<CommandSourceStack> commandTree = createCommandTree();
+
+	private static AliasCommandTree<CommandSourceStack> createCommandTree() {
+		return new AliasCommandTree<>((context, command) -> {
+			context.getSource().getServer().getCommands().performPrefixedCommand(context.getSource(), command);
+			return 1;
+		}, AliasPermissionCheck::wrap, StringArgument.greedyString(), AliasPermissionCheck::parse);
+	}
 
 	public AliasManager() {
 		this(FabricLoader.getInstance().getConfigDir().resolve(CmdAliasMod.MOD_ID + ".json"));
@@ -96,27 +100,13 @@ public final class AliasManager {
 
 	public void register(CommandDispatcher<CommandSourceStack> dispatcher) {
 		dispatcher.register(buildAdminCommand());
-		commandTree.attach(dispatcher, aliases);
+		// Resource loading can fail after registration, so keep its draft separate from the live tree.
+		createCommandTree().attach(dispatcher, aliases);
 	}
 
 	public void setServer(MinecraftServer server) {
-		activateDispatcher(server);
+		rebuildAliases(server);
 		syncCommands(server);
-	}
-
-	private void activateDispatcher(MinecraftServer server) {
-		CommandTreeAccess commands = (CommandTreeAccess) server.getCommands();
-		CommandDispatcher<CommandSourceStack> currentDispatcher = commands.cmdalias$dispatcher();
-		if (!commandTree.isDispatcher(currentDispatcher)) {
-			commandTree.attach(currentDispatcher, aliases);
-		} else {
-			// dispatcher already attached (e.g. via CommandRegistrationCallback at startup), but the
-			// suggestion/parse snapshot may have been built before aliases were injected.
-			commandTree.rebuild(aliases);
-		}
-		// ALWAYS rebuild Brigadier suggestion + parse snapshots so alias argument autocomplete works.
-		// (Previously gated on `!isDispatcher`, which skipped refresh at server startup -> alias args not suggested.)
-		commands.cmdalias$refresh();
 	}
 
 	public void clearServer() {
@@ -161,7 +151,7 @@ public final class AliasManager {
 		}
 
 		MinecraftServer server = context.getSource().getServer();
-		activateDispatcher(server);
+		commandTree.bind(((CommandTreeAccess) server.getCommands()).cmdalias$dispatcher());
 		boolean replacingExistingAlias = aliases.containsKey(alias);
 		if (commandTree.hasConflict(alias)) {
 			context.getSource().sendFailure(Component.literal("Cannot register '/" + alias + "' because another command already uses that name."));
@@ -191,7 +181,6 @@ public final class AliasManager {
 		}
 
 		MinecraftServer server = context.getSource().getServer();
-		activateDispatcher(server);
 		aliases.remove(alias);
 		rebuildAliases(server);
 		save();
@@ -220,8 +209,10 @@ public final class AliasManager {
 	}
 
 	private void rebuildAliases(MinecraftServer server) {
+		CommandTreeAccess commands = (CommandTreeAccess) server.getCommands();
+		commandTree.bind(commands.cmdalias$dispatcher());
 		commandTree.rebuild(aliases);
-		((CommandTreeAccess) server.getCommands()).cmdalias$refresh();
+		commands.cmdalias$refresh();
 	}
 
 	private void syncCommands(MinecraftServer server) {

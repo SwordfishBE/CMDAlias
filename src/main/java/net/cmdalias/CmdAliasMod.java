@@ -25,6 +25,11 @@ public final class CmdAliasMod implements ModInitializer {
 		aliasManager.load();
 		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> aliasManager.register(dispatcher));
 		ServerLifecycleEvents.SERVER_STARTED.register(aliasManager::setServer);
+		ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resources, success) -> {
+			if (success) {
+				aliasManager.setServer(server);
+			}
+		});
 		ServerLifecycleEvents.SERVER_STARTED.register(server -> UpdateChecker.checkForUpdates());
 		ServerLifecycleEvents.SERVER_STOPPED.register(server -> aliasManager.clearServer());
 		LOGGER.info("{} Mod initialized. Version: {}", LOG_PREFIX, MOD_VERSION);

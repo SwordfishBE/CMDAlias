@@ -42,15 +42,20 @@ final class AliasCommandTree<S> {
 	}
 
 	void attach(CommandDispatcher<S> dispatcher, Map<String, String> aliases) {
-		if (this.dispatcher != dispatcher) {
-			clear();
-		}
-		this.dispatcher = dispatcher;
+		bind(dispatcher);
 		rebuild(aliases);
 	}
 
-	boolean isDispatcher(CommandDispatcher<S> dispatcher) {
-		return this.dispatcher == dispatcher;
+	void bind(CommandDispatcher<S> dispatcher) {
+		if (this.dispatcher != dispatcher) {
+			clear();
+			this.dispatcher = dispatcher;
+			for (CommandNode<S> node : dispatcher.getRoot().getChildren()) {
+				if (node instanceof AliasCommandNode<?>) {
+					registeredAliases.put(node.getName(), node);
+				}
+			}
+		}
 	}
 
 	boolean isReady() {
@@ -74,6 +79,7 @@ final class AliasCommandTree<S> {
 		}
 
 		removeRegisteredAliases();
+		CommandDispatcher<S> owner = dispatcher;
 		Set<String> availableNames = new HashSet<>(aliases.keySet());
 		availableNames.removeIf(this::hasConflict);
 		for (String alias : availableNames) {
@@ -84,7 +90,7 @@ final class AliasCommandTree<S> {
 
 			Target<S> target = findLiteralTarget(command);
 			LiteralArgumentBuilder<S> builder = LiteralArgumentBuilder.<S>literal(alias)
-				.requires(adaptRequirement.apply(source -> canUseAlias(alias, command, target, source)))
+				.requires(adaptRequirement.apply(source -> canUseAlias(owner, alias, command, target, source)))
 				.executes(context -> execute(context, command));
 			if (target != null) {
 				builder.redirect(target.node());
@@ -146,12 +152,12 @@ final class AliasCommandTree<S> {
 		return new Target<>(current, source -> requirements.stream().allMatch(requirement -> requirement.test(source)));
 	}
 
-	private boolean canUseTarget(String command, S source) {
-		var parsed = targetParser.parse(dispatcher, command, source);
+	private boolean canUseTarget(CommandDispatcher<S> owner, String command, S source) {
+		var parsed = targetParser.parse(owner, command, source);
 		return !parsed.getReader().canRead() && !parsed.getContext().getNodes().isEmpty();
 	}
 
-	private boolean canUseAlias(String alias, String command, Target<S> target, S source) {
+	private boolean canUseAlias(CommandDispatcher<S> owner, String alias, String command, Target<S> target, S source) {
 		Set<String> active = permissionChecks.get();
 		if (active == null) {
 			active = new HashSet<>();
@@ -161,7 +167,7 @@ final class AliasCommandTree<S> {
 			return false;
 		}
 		try {
-			return target == null ? canUseTarget(command, source) : target.requirement().test(source);
+			return target == null ? canUseTarget(owner, command, source) : target.requirement().test(source);
 		} finally {
 			active.remove(alias);
 			if (active.isEmpty()) {

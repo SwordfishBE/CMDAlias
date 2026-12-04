@@ -33,12 +33,16 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class Snapshot8ServerProbe implements ModInitializer {
 	private static final PermissionNode<Boolean> PROBE_PERMISSION = PermissionNode.of("cmdalias_probe", "custom");
 	private final List<String> executions = new ArrayList<>();
 	private final RecordingSource output = new RecordingSource();
 	private int assertions;
+	private final AtomicBoolean failNextReload = new AtomicBoolean();
 
 	@Override
 	public void onInitialize() {
@@ -53,6 +57,9 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 		CommandRegistrationCallback.EVENT.register(latePhase, (dispatcher, context, environment) -> {
 			if (dispatcher.getRoot().getChild("savedmode") == null) {
 				throw new IllegalStateException("Expected savedmode to be registered before its target");
+			}
+			if (failNextReload.getAndSet(false)) {
+				throw new IllegalStateException("Intentional regression probe reload failure");
 			}
 			dispatcher.register(Commands.literal("probe_late_mode")
 				.then(Commands.argument("mode", GameModeArgument.gameMode())
@@ -69,22 +76,61 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 		});
 		var verificationPhase = Identifier.fromNamespaceAndPath("cmdalias_probe", "verify_startup");
 		ServerLifecycleEvents.SERVER_STARTED.addPhaseOrdering(Event.DEFAULT_PHASE, verificationPhase);
+		var reload = new CompletableFuture<Boolean>();
+		var expectSuccessfulReload = new AtomicBoolean();
+		ServerLifecycleEvents.END_DATA_PACK_RELOAD.addPhaseOrdering(Event.DEFAULT_PHASE, verificationPhase);
+		ServerLifecycleEvents.END_DATA_PACK_RELOAD.register(verificationPhase, (server, resources, success) -> {
+			if (expectSuccessfulReload.get()) {
+				reload.complete(success);
+			}
+		});
 		ServerLifecycleEvents.SERVER_STARTED.register(verificationPhase, server -> {
 			try {
 				verify(server);
-				String result = "PASS: " + assertions + " dedicated server assertions";
-				Files.writeString(Path.of("probe-result.txt"), result);
-				System.out.println(result);
+				var previousCommands = server.getCommands();
+				reload.orTimeout(45, TimeUnit.SECONDS).whenComplete((success, failure) -> server.execute(() -> {
+					try {
+						require(failure == null && Boolean.TRUE.equals(success), "/reload did not succeed: " + failure);
+						require(server.getCommands() != previousCommands, "/reload did not replace the command trees");
+						checkArgumentSuggestions(server, "after /reload");
+						execute(server, server.createCommandSourceStack(), "savedmode creative", "creative");
+						String result = "PASS: " + assertions + " dedicated server assertions";
+						Files.writeString(Path.of("probe-result.txt"), result);
+						System.out.println(result);
+					} catch (Exception | AssertionError error) {
+						error.printStackTrace();
+					} finally {
+						server.halt(false);
+					}
+				}));
+				failNextReload.set(true);
+				server.reloadResources(server.getPackRepository().getSelectedIds()).orTimeout(30, TimeUnit.SECONDS)
+					.whenComplete((ignored, failure) -> server.execute(() -> {
+						try {
+							require(failure != null && failure.toString().contains("Intentional regression probe reload failure"),
+								"expected the injected reload failure, got " + failure);
+							require(server.getCommands() == previousCommands, "failed reload replaced the active commands");
+							execute(server, server.createCommandSourceStack(), "loaded", "fixed");
+							server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), "cmdalias add loaded /probe_private updated");
+							require(Files.readString(Path.of("config/cmdalias.json")).contains("/probe_private updated"),
+								"failed reload lost ownership of the existing alias");
+							execute(server, server.createCommandSourceStack(), "loaded", "updated");
+							expectSuccessfulReload.set(true);
+							server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), "reload");
+						} catch (Exception | AssertionError error) {
+							error.printStackTrace();
+							server.halt(false);
+						}
+					}));
 			} catch (Exception | AssertionError failure) {
-				throw new IllegalStateException("CMDAlias dedicated server regression failed", failure);
-			} finally {
 				server.halt(false);
+				throw new IllegalStateException("CMDAlias dedicated server regression failed", failure);
 			}
 		});
 	}
 
 	private void verify(MinecraftServer server) throws Exception {
-		checkStartupArgumentSuggestions(server);
+		checkArgumentSuggestions(server, "at startup");
 		var denied = source(server, output, LevelBasedPermissionSet.GAMEMASTER);
 		var allowed = source(server, output, LevelBasedPermissionSet.ADMIN);
 		Path config = Path.of("config/cmdalias.json");
@@ -117,14 +163,14 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 		require(Files.readString(config).contains("\"loaded\""), "original alias was lost");
 	}
 
-	private void checkStartupArgumentSuggestions(MinecraftServer server) {
+	private void checkArgumentSuggestions(MinecraftServer server, String stage) {
 		var player = probePlayer(server, LevelBasedPermissionSet.ADMIN);
 		var context = new ServerPlayerSuggestionContext(player);
 		var serverTree = server.getCommands().suggestionBox();
 		require(suggestsCreative(serverTree, context, "probe_late_mode cr"), "target itself must suggest creative");
-		require(suggestsCreative(serverTree, context, "savedmode cr"), "saved alias did not suggest creative at startup");
+		require(suggestsCreative(serverTree, context, "savedmode cr"), "saved alias did not suggest creative " + stage);
 		var packetTree = SuggestionBox.fromPacket(serverTree.toPacket(player));
-		require(suggestsCreative(packetTree, context, "savedmode cr"), "saved alias argument suggestion missing from startup packet");
+		require(suggestsCreative(packetTree, context, "savedmode cr"), "saved alias argument suggestion missing from packet " + stage);
 	}
 
 	private static boolean suggestsCreative(SuggestionBox tree, ServerPlayerSuggestionContext context, String input) {
