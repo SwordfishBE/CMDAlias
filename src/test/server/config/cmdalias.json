@@ -1,5 +1,9 @@
 {
+  "proxy_enabled": true,
   "aliases": {
+    "probe_public": "proxy:lobby",
+    "proxyhub": "/proxy:lobby",
+    "oldstatus": "/proxy:status",
     "custom": "/probe_custom",
     "loaded": "/probe_private fixed",
     "loop": "/execute run loop",

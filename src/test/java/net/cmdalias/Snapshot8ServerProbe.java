@@ -67,6 +67,7 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 		});
 		CommandRegistrationCallback.EVENT.register((dispatcher, context, environment) -> {
 			dispatcher.register(Commands.literal("probe_public").executes(command -> record("public")));
+			dispatcher.register(Commands.literal("proxy:status").executes(command -> record("native proxy command")));
 			dispatcher.register(Commands.literal("probe_custom").requires(PermissionPredicates.require(PROBE_PERMISSION))
 				.executes(command -> record("custom")));
 			dispatcher.register(Commands.literal("probe_private")
@@ -133,6 +134,42 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 		checkArgumentSuggestions(server, "at startup");
 		var denied = source(server, output, LevelBasedPermissionSet.GAMEMASTER);
 		var allowed = source(server, output, LevelBasedPermissionSet.ADMIN);
+		execute(server, denied, "oldstatus", "native proxy command");
+		var first = probePlayer(server, LevelBasedPermissionSet.GAMEMASTER);
+		var second = probePlayer(server, LevelBasedPermissionSet.GAMEMASTER);
+		require(ProxyConnect.acquire(first, 0), "initial transfer blocked");
+		require(!ProxyConnect.acquire(first, 1_999_999_999L), "cooldown ended early");
+		require(ProxyConnect.acquire(second, 1), "cooldown leaked between players");
+		require(ProxyConnect.acquire(first, 2_000_000_000L), "cooldown did not expire");
+		ProxyConnect.disconnect(first);
+		require(ProxyConnect.acquire(first, 2_000_000_001L), "disconnect retained cooldown");
+		ProxyConnect.disconnect(first);
+		ProxyConnect.disconnect(second);
+		Path disabled = Path.of("config/disabled-probe.json");
+		Files.writeString(disabled, "{\"aliases\":{\"old\":\"/proxy:status\"}}");
+		var disabledManager = new AliasManager(disabled);
+		disabledManager.load();
+		require(disabledManager.normalizeEntry("proxy:lobby", false) == null, "disabled transfer accepted");
+		require(disabledManager.normalizeEntry("@proxy:lobby", false) == null, "internal target accepted");
+		require("/proxy:status".equals(disabledManager.normalizeEntry("/proxy:status", false)), "native command rejected");
+		Files.writeString(disabled, "{\"aliases\":{\"bad name\":\"/help\"}}");
+		disabledManager.load();
+		require(!disabledManager.save() && Files.readString(disabled).contains("bad name"), "invalid entry overwritten");
+		reject(server, denied, output, "proxyhub");
+		reject(server, allowed, output, "proxyhub");
+		require(!packetCommands(server, LevelBasedPermissionSet.GAMEMASTER).has("proxyhub"), "proxy alias visible to non-admin");
+		require(packetCommands(server, LevelBasedPermissionSet.ADMIN).has("proxyhub"), "proxy alias missing for admin");
+		reject(server, denied, output, "cmdalias proxyaccess proxyhub public");
+		Path original = Path.of("config/cmdalias.json");
+		String beforeMigration = Files.readString(original);
+		server.getCommands().performPrefixedCommand(allowed, "cmdalias proxyaccess proxyhub public");
+		require(Files.readString(original.resolveSibling("cmdalias.json.bak")).equals(beforeMigration), "incorrect pre-migration backup");
+		require(Files.readString(original).contains("@proxy:lobby"), "legacy transfer not migrated");
+		require(Files.readString(original).contains("/proxy:status"), "native target changed during migration");
+		require(packetCommands(server, LevelBasedPermissionSet.GAMEMASTER).has("proxyhub"), "public proxy alias missing for non-admin");
+		reject(server, denied, output, "proxyhub");
+		server.getCommands().performPrefixedCommand(allowed, "cmdalias add proxyhub proxy:staff");
+		require(!packetCommands(server, LevelBasedPermissionSet.GAMEMASTER).has("proxyhub"), "changed destination inherited public access");
 		Path config = Path.of("config/cmdalias.json");
 		String initialConfig = Files.readString(config);
 		require(!denied.permissions().hasPermission(Permissions.COMMANDS_ADMIN), "gamemaster fixture must not be admin");
@@ -141,6 +178,50 @@ public final class Snapshot8ServerProbe implements ModInitializer {
 		reject(server, denied, output, "cmdalias add forbidden /probe_public");
 		reject(server, denied, output, "cmdalias del loaded");
 		require(initialConfig.equals(Files.readString(config)), "denied admin commands changed stored aliases");
+		reject(server, allowed, output, "cmdalias add invalid proxy:");
+		reject(server, allowed, output, "cmdalias add probe_public proxy:other");
+		require(initialConfig.equals(Files.readString(config)), "invalid or conflicting proxy alias was saved");
+		server.getCommands().performPrefixedCommand(allowed, "cmdalias add namespaced /proxy:status");
+		execute(server, denied, "namespaced", "native proxy command");
+		String saved = Files.readString(config);
+		Files.delete(config);
+		Files.createDirectory(config);
+		try {
+			reject(server, allowed, output, "cmdalias proxyaccess proxyhub public");
+			require(!packetCommands(server, LevelBasedPermissionSet.GAMEMASTER).has("proxyhub"), "failed save changed access");
+		} finally {
+			Files.delete(config);
+			Files.writeString(config, saved);
+		}
+		Path corrupt = config.resolveSibling("corrupt-probe.json");
+		Files.writeString(corrupt, "{ broken");
+		try {
+			var manager = new AliasManager(corrupt);
+			manager.load();
+			require(!manager.save(), "unreadable config accepted a write");
+			require(Files.readString(corrupt).equals("{ broken"), "unreadable config was overwritten");
+		} finally {
+			Files.delete(corrupt);
+		}
+		var payload = new ProxyConnect.Connect("lobby");
+		net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry.clientboundPlay()
+			.register(payload.type(), net.minecraft.network.codec.StreamCodec.unit(payload));
+		var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), server.registryAccess());
+		try {
+			var packet = new net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket(payload);
+			net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket.GAMEPLAY_STREAM_CODEC.encode(buffer, packet);
+			require(buffer.readIdentifier().equals(payload.type().id()), "wrong proxy channel");
+			byte[] data = new byte[buffer.readableBytes()];
+			buffer.readBytes(data);
+			try (var input = new java.io.DataInputStream(new java.io.ByteArrayInputStream(data))) {
+				require(input.readUTF().equals("Connect") && input.readUTF().equals("lobby") && input.read() == -1,
+					"wrong proxy wire format");
+			}
+		} finally {
+			buffer.release();
+		}
+		server.getCommands().performPrefixedCommand(allowed, "cmdalias del probe_public");
+		execute(server, denied, "probe_public", "public");
 		reject(server, denied, output, "loaded");
 		reject(server, denied, output, "wrapper");
 		reject(server, allowed, output, "loop");

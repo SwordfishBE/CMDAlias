@@ -1,12 +1,14 @@
 {
   "required": true,
+  "plugin": "net.cmdalias.ProxyMixinPlugin",
   "package": "net.cmdalias.mixin",
   "compatibilityLevel": "JAVA_25",
   "mixins": [
     "CommandNodeMixin",
     "CommandBoxInvoker",
     "CommandBoxMixin",
-    "CommandsMixin"
+    "CommandsMixin",
+    "ClientboundCustomPayloadPacketMixin"
   ],
   "injectors": {
     "defaultRequire": 1

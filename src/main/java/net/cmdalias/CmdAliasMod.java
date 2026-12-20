@@ -3,6 +3,7 @@ package net.cmdalias;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 import org.slf4j.Logger;
@@ -23,6 +24,9 @@ public final class CmdAliasMod implements ModInitializer {
 	@Override
 	public void onInitialize() {
 		aliasManager.load();
+		if (aliasManager.proxyEnabled()) {
+			ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> ProxyConnect.disconnect(handler.getPlayer()));
+		}
 		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> aliasManager.register(dispatcher));
 		ServerLifecycleEvents.SERVER_STARTED.register(aliasManager::setServer);
 		ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resources, success) -> {

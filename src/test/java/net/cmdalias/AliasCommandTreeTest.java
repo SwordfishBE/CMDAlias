@@ -114,6 +114,8 @@ class AliasCommandTreeTest {
 
 	@Test
 	void serverStopClearsManagersCommandTree(@TempDir Path configDir) throws Exception {
+		net.minecraft.SharedConstants.tryDetectVersion();
+		net.minecraft.server.Bootstrap.bootStrap();
 		AliasManager manager = new AliasManager(configDir.resolve("cmdalias.json"));
 		@SuppressWarnings("unchecked")
 		AliasCommandTree<Object> managerTree = (AliasCommandTree<Object>) readField(manager, "commandTree");

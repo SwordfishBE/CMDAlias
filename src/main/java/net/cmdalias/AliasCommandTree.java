@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.Function;
 import java.util.function.ToIntBiFunction;
 import java.util.function.UnaryOperator;
 
@@ -25,6 +26,7 @@ final class AliasCommandTree<S> {
 	private final UnaryOperator<Predicate<S>> adaptRequirement;
 	private final ArgumentType<String> suffixArgument;
 	private final TargetParser<S> targetParser;
+	private final Function<String, Predicate<S>> proxyRequirement;
 	private final Map<String, CommandNode<S>> registeredAliases = new HashMap<>();
 	private final ThreadLocal<Set<String>> permissionChecks = new ThreadLocal<>();
 	private CommandDispatcher<S> dispatcher;
@@ -35,10 +37,16 @@ final class AliasCommandTree<S> {
 
 	AliasCommandTree(ToIntBiFunction<CommandContext<S>, String> executor, UnaryOperator<Predicate<S>> adaptRequirement,
 			ArgumentType<String> suffixArgument, TargetParser<S> targetParser) {
+		this(executor, adaptRequirement, suffixArgument, targetParser, alias -> null);
+	}
+
+	AliasCommandTree(ToIntBiFunction<CommandContext<S>, String> executor, UnaryOperator<Predicate<S>> adaptRequirement,
+			ArgumentType<String> suffixArgument, TargetParser<S> targetParser, Function<String, Predicate<S>> proxyRequirement) {
 		this.executor = executor;
 		this.adaptRequirement = adaptRequirement;
 		this.suffixArgument = suffixArgument;
 		this.targetParser = targetParser;
+		this.proxyRequirement = proxyRequirement;
 	}
 
 	void attach(CommandDispatcher<S> dispatcher, Map<String, String> aliases) {
@@ -88,13 +96,18 @@ final class AliasCommandTree<S> {
 				continue;
 			}
 
-			Target<S> target = findLiteralTarget(command);
+			boolean proxy = ProxyTarget.matches(command);
+			Predicate<S> proxyCheck = proxy ? proxyRequirement.apply(alias) : null;
+			if (proxy && (proxyCheck == null || !ProxyTarget.isValid(command))) {
+				continue;
+			}
+			Target<S> target = proxy ? null : findLiteralTarget(command);
 			LiteralArgumentBuilder<S> builder = LiteralArgumentBuilder.<S>literal(alias)
-				.requires(adaptRequirement.apply(source -> canUseAlias(owner, alias, command, target, source)))
+				.requires(proxy ? proxyCheck : adaptRequirement.apply(source -> canUseAlias(owner, alias, command, target, source)))
 				.executes(context -> execute(context, command));
 			if (target != null) {
 				builder.redirect(target.node());
-			} else {
+			} else if (!proxy) {
 				builder.then(RequiredArgumentBuilder.<S, String>argument("cmdalias_arguments", suffixArgument)
 					.executes(context -> execute(context, command)));
 			}

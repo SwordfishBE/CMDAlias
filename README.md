@@ -92,6 +92,31 @@ Examples:
 
 ---
 
+## 🪢 Proxy aliases (Gate / Velocity)
+
+Set `"proxy_enabled": true` in `config/cmdalias.json` and restart the backend to enable proxy aliases. By default proxy aliases are disabled.
+Existing alias strings remain valid, and existing proxy aliases are admin-only when enabled.
+
+Admins can add an alias with `/cmdalias add hub proxy:lobby`.
+Use `/cmdalias proxyaccess hub public` to allow any player to use it, or `/cmdalias proxyaccess hub admin` to restrict it.
+Changing the destination resets public access. Players cannot supply a different destination as an argument.
+The backend sends a BungeeCord `Connect` message, so only make destinations public if all players should be able to request access to them.
+Proxy command permissions for `/server` are separate from CMDAlias's access setting.
+
+Enable `bungeePluginChannelEnabled` in Gate or `bungee-plugin-message-channel` in Velocity.
+The destination must match a server registered on the proxy.
+The chat message confirms the request, since the backend cannot verify the result.
+Transfer requests are limited to one every two seconds per player.
+Use a leading slash (for example `/proxy:status`) for an ordinary namespaced command.
+In older proxy-enabled configurations, a registered native command takes priority over an ambiguous admin-only target such as `/proxy:lobby`.
+Otherwise it becomes an admin-only transfer.
+On the next save, transfers are stored as `@proxy:lobby` and `explicit_proxy_targets` marks the new format.
+The previous configuration is backed up as `cmdalias.json.bak` on each save.
+If the configuration cannot be read, repair it and restart before editing aliases.
+
+
+---
+
 ## 📦 Installation
 
 | Platform | Link |

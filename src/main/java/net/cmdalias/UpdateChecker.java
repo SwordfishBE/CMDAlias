@@ -80,7 +80,7 @@ public final class UpdateChecker {
 				} else {
 					CmdAliasMod.LOGGER.debug("{} No new version available. current={}, latest={}", CmdAliasMod.LOG_PREFIX, currentVersion.get(), latestVersionNumber);
 				}
-			} catch (IOException | InterruptedException exception) {
+			} catch (IOException | InterruptedException | com.google.gson.JsonParseException exception) {
 				CmdAliasMod.LOGGER.debug("{} Update check failed: {}", CmdAliasMod.LOG_PREFIX, exception.getMessage());
 				if (exception instanceof InterruptedException) {
 					Thread.currentThread().interrupt();
