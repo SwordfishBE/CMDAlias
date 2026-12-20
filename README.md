@@ -62,7 +62,8 @@ Default config:
 
 ```json
 {
-  "aliases": {}
+  "aliases": {},
+  "proxy_transfer_message": true
 }
 ```
 
@@ -89,6 +90,34 @@ Examples:
 
 - `/msgs Steve Hello there` with alias `msgs -> /msg`
 - `/day` with alias `day -> /time set day`
+
+---
+
+## 🌐 Proxy aliases (Gate / Velocity)
+
+An alias whose target starts with `proxy:` connects the player to a proxy server, exactly like
+`/server <name>`:
+
+```json
+{
+  "aliases": {
+    "survival": "proxy:survival",
+    "hub": "proxy:lobby"
+  },
+  "proxy_transfer_message": true
+}
+```
+
+- `/survival` sends the BungeeCord plugin message `Connect survival` on channel `bungeecord:main`.
+  The proxy (`Gate` or `Velocity`) handles the transfer.
+- The server name must match the proxy's configured server name (case-sensitive), same as `/server`.
+- `proxy_transfer_message` toggles the "Connecting to …" chat message (default `true`).
+- Only players can use proxy aliases; the console gets a clean error.
+- The proxy must allow the plugin-message channel:
+  - **Gate:** `config.bungeePluginChannelEnabled` (default `true`)
+  - **Velocity:** `[advanced] bungee-plugin-message-channel` in `velocity.toml` (default `true`)
+- Limitation: if the channel is disabled, the payload is forwarded to the client and silently
+  ignored (no transfer, no error). No client mod is needed; the backend sends a raw plugin message.
 
 ---
 

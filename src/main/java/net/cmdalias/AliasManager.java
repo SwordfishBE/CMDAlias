@@ -49,6 +49,7 @@ public final class AliasManager {
 
 	private final Path configPath = FabricLoader.getInstance().getConfigDir().resolve(CmdAliasMod.MOD_ID + ".json");
 	private final Map<String, String> aliases = new TreeMap<>();
+	static boolean proxyTransferMessage = true;
 
 	private CommandDispatcher<CommandSourceStack> dispatcher;
 	private MinecraftServer server;
@@ -63,6 +64,9 @@ public final class AliasManager {
 
 		try (Reader reader = Files.newBufferedReader(configPath)) {
 			StoredAliases storedAliases = GSON.fromJson(reader, StoredAliases.class);
+			if (storedAliases != null && storedAliases.proxyTransferMessage != null) {
+				proxyTransferMessage = storedAliases.proxyTransferMessage;
+			}
 			if (storedAliases == null || storedAliases.aliases == null) {
 				return;
 			}
@@ -86,7 +90,7 @@ public final class AliasManager {
 		try {
 			Files.createDirectories(configPath.getParent());
 			try (Writer writer = Files.newBufferedWriter(configPath)) {
-				GSON.toJson(new StoredAliases(new LinkedHashMap<>(aliases)), writer);
+				GSON.toJson(new StoredAliases(new LinkedHashMap<>(aliases), proxyTransferMessage), writer);
 			}
 		} catch (IOException exception) {
 			CmdAliasMod.LOGGER.error("Failed to save alias config to {}", configPath, exception);
@@ -151,6 +155,12 @@ public final class AliasManager {
 			return 0;
 		}
 
+		String proxyServer = ProxyConnect.proxyServer(command);
+		if (proxyServer != null && !ProxyConnect.isValidServerName(proxyServer)) {
+			context.getSource().sendFailure(Component.literal("Invalid proxy server name: " + proxyServer));
+			return 0;
+		}
+
 		CommandNode<CommandSourceStack> existingNode = dispatcher.getRoot().getChild(alias);
 		boolean replacingExistingAlias = aliases.containsKey(alias);
 		if (existingNode != null && !replacingExistingAlias) {
@@ -200,7 +210,10 @@ public final class AliasManager {
 		}
 
 		String joined = aliases.entrySet().stream()
-			.map(entry -> "/" + entry.getKey() + " -> " + entry.getValue())
+			.map(entry -> {
+				String proxyServer = ProxyConnect.proxyServer(entry.getValue());
+				return "/" + entry.getKey() + " -> " + (proxyServer != null ? "[proxy] " + proxyServer : entry.getValue());
+			})
 			.reduce((left, right) -> left + ", " + right)
 			.orElse("");
 		context.getSource().sendSuccess(() -> Component.literal(joined), false);
@@ -214,6 +227,13 @@ public final class AliasManager {
 
 		if (dispatcher.getRoot().getChild(alias) != null) {
 			CmdAliasMod.LOGGER.warn("Skipping alias '/{}' because the command name is already taken", alias);
+			return;
+		}
+
+		String proxyServer = ProxyConnect.proxyServer(aliases.get(alias));
+		if (proxyServer != null) {
+			dispatcher.register(Commands.literal(alias)
+				.executes(context -> executeProxyAlias(context, alias, proxyServer)));
 			return;
 		}
 
@@ -237,6 +257,20 @@ public final class AliasManager {
 		}
 
 		context.getSource().getServer().getCommands().performPrefixedCommand(context.getSource(), resolveCommand(command, extraArguments));
+		return 1;
+	}
+
+	private int executeProxyAlias(CommandContext<CommandSourceStack> context, String alias, String proxyServer) {
+		if (!(context.getSource().getEntity() instanceof ServerPlayer player)) {
+			context.getSource().sendFailure(Component.literal("Proxy alias '/" + alias + "' can only be used by a player."));
+			return 0;
+		}
+
+		if (!ProxyConnect.send(player, proxyServer)) {
+			context.getSource().sendFailure(Component.literal("Invalid proxy server name for alias '/" + alias + "'."));
+			return 0;
+		}
+
 		return 1;
 	}
 
@@ -433,9 +467,12 @@ public final class AliasManager {
 	private static final class StoredAliases {
 		@SerializedName("aliases")
 		private final Map<String, String> aliases;
+		@SerializedName("proxy_transfer_message")
+		private final Boolean proxyTransferMessage;
 
-		private StoredAliases(Map<String, String> aliases) {
+		private StoredAliases(Map<String, String> aliases, boolean proxyTransferMessage) {
 			this.aliases = aliases;
+			this.proxyTransferMessage = proxyTransferMessage;
 		}
 	}
 

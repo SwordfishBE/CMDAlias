@@ -22,6 +22,7 @@ public final class CmdAliasMod implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
+		ProxyConnect.register();
 		aliasManager.load();
 		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> aliasManager.register(dispatcher));
 		ServerLifecycleEvents.SERVER_STARTED.register(aliasManager::setServer);
